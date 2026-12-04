@@ -54,7 +54,7 @@ def _hash(label, parts):
 
 
 def _token_digest(token):
-    return _hash(PREFIX, [token["id"], token["generation"], token["issued"]])[:DIGEST_LEN]
+    return _hash(PREFIX, [token["family"], token["id"], token["generation"], token["issued"]])[:DIGEST_LEN]
 
 
 def _issue(ledger, generation, now):
@@ -84,7 +84,7 @@ def _reject(result, stage, reason, ledger):
 
 def rotation_policy(tier=DEFAULT_TIER):
     """Report the window a tier gives its refresh tokens."""
-    entry = TIERS[DEFAULT_TIER]
+    entry = _tier(tier)
     return {
         "tier": tier,
         "ttl": entry["ttl"],
@@ -158,6 +158,8 @@ def rotate(ledger, token, now):
         return out
     if digest != presented:
         return out
+    if token["family"] != ledger["family"]:
+        return out
     record = None
     for item in ledger["records"]:
         if item["id"] == token["id"]:
@@ -165,22 +167,25 @@ def rotate(ledger, token, now):
             break
     if record is None or record["generation"] != int(token["generation"]):
         return out
-    if int(token["generation"]) < int(ledger["generation"]) - 1:
+    if int(token["generation"]) < int(ledger["generation"]):
         out["status"] = "reused"
         out["ledger"] = dict(ledger, revoked=True, reason="reuse")
         return out
+    if ledger["revoked"]:
+        out["status"] = "revoked"
+        return out
     entry = _tier(ledger["tier"])
-    if int(now) - int(ledger["issued"]) > entry["ttl"] + entry["grace"]:
+    if int(now) - int(token["issued"]) > entry["ttl"] + entry["grace"]:
         out["status"] = "expired"
         return out
-    if int(ledger["generation"]) > entry["max_generation"]:
+    if int(ledger["generation"]) + 1 >= entry["max_generation"]:
         out["status"] = "exhausted"
         return out
     records = [
-        dict(item)
+        dict(item, used=True) if item is record else dict(item)
         for item in ledger["records"]
     ]
-    fresh, nxt = _issue(dict(ledger, records=records), int(ledger["generation"]), now)
+    fresh, nxt = _issue(dict(ledger, records=records), int(ledger["generation"]) + 1, now)
     out["status"] = "rotated"
     out["ledger"] = fresh
     out["token"] = nxt
